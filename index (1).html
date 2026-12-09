@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HVAC Reviewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #eef3f6;
+    --panel: #ffffff;
+    --ink: #12303f;
+    --muted: #5b7482;
+    --line: #cddae2;
+    --cold: #1f6f8b;
+    --cold-ink: #ffffff;
+    --good: #2e7d4f;
+    --good-bg: #e3f2e9;
+    --mid: #a56a0c;
+    --mid-bg: #fbf0d9;
+    --bad: #b3392f;
+    --bad-bg: #fbe5e2;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0e1a21;
+      --panel: #15262f;
+      --ink: #e6f0f5;
+      --muted: #8fa8b6;
+      --line: #28404d;
+      --cold: #58b4d1;
+      --cold-ink: #08202b;
+      --good: #6fcf97;
+      --good-bg: #163325;
+      --mid: #e6b450;
+      --mid-bg: #3a2e12;
+      --bad: #f28b82;
+      --bad-bg: #3b1a17;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Schibsted Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 28px 18px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.01em; margin: 0; }
+  .count { color: var(--muted); font-weight: 500; font-size: .95rem; }
+
+  /* progress strip: one cell per question, colored by result */
+  .strip { display: grid; grid-template-columns: repeat(20, 1fr); gap: 4px; margin-bottom: 22px; }
+  .cell { height: 8px; border-radius: 2px; background: var(--line); }
+  .cell.now { background: var(--cold); }
+  .cell.correct { background: var(--good); }
+  .cell.partial { background: var(--mid); }
+  .cell.incorrect { background: var(--bad); }
+  .cell.skipped { background: var(--muted); opacity: .5; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+  .qnum { color: var(--cold); font-weight: 700; margin: 0 0 6px; }
+  .question { font-size: 1.3rem; font-weight: 700; line-height: 1.35; margin: 0 0 20px; max-width: 62ch; }
+
+  textarea {
+    width: 100%; min-height: 130px; resize: vertical;
+    font: inherit; color: var(--ink); background: var(--paper);
+    border: 1.5px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  }
+  textarea:focus { outline: 3px solid color-mix(in srgb, var(--cold) 45%, transparent); border-color: var(--cold); }
+  textarea:disabled { opacity: .7; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+  .row .spacer { flex: 1; }
+  button {
+    font: inherit; font-weight: 700; border-radius: 8px; padding: 11px 18px; cursor: pointer;
+    border: 1.5px solid var(--line); background: var(--panel); color: var(--ink);
+  }
+  button:focus-visible { outline: 3px solid color-mix(in srgb, var(--cold) 55%, transparent); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .primary { background: var(--cold); color: var(--cold-ink); border-color: var(--cold); }
+  .ghost { border-color: transparent; color: var(--muted); }
+
+  .mic { display: inline-flex; align-items: center; gap: 9px; }
+  .mic .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+  .mic.live { border-color: var(--bad); color: var(--bad); }
+  .mic.live .dot { background: var(--bad); animation: pulse 1.2s ease-out infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent); }
+    100% { box-shadow: 0 0 0 11px transparent; }
+  }
+  @media (prefers-reduced-motion: reduce) { .mic.live .dot { animation: none; } }
+
+  .hint { color: var(--muted); font-size: .88rem; margin: 10px 0 0; min-height: 1.3em; }
+  .hint.err { color: var(--bad); }
+
+  .result { margin-top: 20px; border-radius: 8px; padding: 16px 18px; border: 1.5px solid; }
+  .result.correct { background: var(--good-bg); border-color: var(--good); }
+  .result.partial { background: var(--mid-bg); border-color: var(--mid); }
+  .result.incorrect { background: var(--bad-bg); border-color: var(--bad); }
+  .verdict { font-weight: 800; font-size: 1.1rem; margin: 0 0 6px; }
+  .correct .verdict { color: var(--good); }
+  .partial .verdict { color: var(--mid); }
+  .incorrect .verdict { color: var(--bad); }
+  .result p { margin: 6px 0 0; }
+  .result .label { font-weight: 700; }
+
+  .score-big { font-size: 3rem; font-weight: 800; letter-spacing: -0.02em; margin: 0; line-height: 1.1; }
+  .review { list-style: none; padding: 0; margin: 18px 0 0; }
+  .review li { border-top: 1px solid var(--line); padding: 14px 0; }
+  .review .q { font-weight: 700; margin: 0 0 4px; }
+  .review .a { color: var(--muted); margin: 0 0 4px; font-size: .95rem; }
+  .tag { display: inline-block; font-weight: 700; font-size: .85rem; padding: 2px 9px; border-radius: 99px; margin-right: 6px; }
+  .tag.correct { background: var(--good-bg); color: var(--good); }
+  .tag.partial { background: var(--mid-bg); color: var(--mid); }
+  .tag.incorrect { background: var(--bad-bg); color: var(--bad); }
+  .tag.skipped { background: var(--line); color: var(--muted); }
+  .hidden { display: none !important; }
+  .loading { color: var(--muted); padding: 40px 0; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>HVAC Reviewer</h1>
+    <span class="count" id="count"></span>
+    <button class="ghost hidden" id="urlBtn" type="button" style="padding:4px 8px;font-size:.85rem">Change URL</button>
+  </header>
+  <div class="strip" id="strip" aria-hidden="true"></div>
+
+  <div id="loading" class="loading">Loading questions…</div>
+
+  <!-- Question screen -->
+  <section class="card hidden" id="quiz">
+    <p class="qnum" id="qnum"></p>
+    <h2 class="question" id="question"></h2>
+
+    <label for="answer" class="hint" style="margin:0 0 6px;display:block">Type your answer, or press the mic and speak.</label>
+    <textarea id="answer" placeholder="Your answer…"></textarea>
+
+    <div class="row" id="inputRow">
+      <button class="mic" id="micBtn" type="button"><span class="dot"></span><span id="micLabel">Speak answer</span></button>
+      <span class="spacer"></span>
+      <button class="ghost" id="skipBtn" type="button">Skip</button>
+      <button class="primary" id="checkBtn" type="button">Check answer</button>
+    </div>
+    <p class="hint" id="hint"></p>
+
+    <div id="result" class="result hidden" aria-live="polite"></div>
+    <div class="row hidden" id="nextRow">
+      <span class="spacer"></span>
+      <button class="primary" id="nextBtn" type="button">Next question</button>
+    </div>
+  </section>
+
+  <!-- Summary screen -->
+  <section class="card hidden" id="summary">
+    <p class="qnum">Finished</p>
+    <p class="score-big" id="finalScore"></p>
+    <p id="finalNote" style="color:var(--muted);margin:4px 0 0"></p>
+    <ul class="review" id="review"></ul>
+    <div class="row">
+      <button class="primary" id="restartBtn" type="button">Start over</button>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- Backend connection ----------
+  // Inside Google Apps Script: uses google.script.run (mic is blocked there by Google).
+  // Standalone (hosted elsewhere or opened as a file): calls your web app URL, mic works.
+  var IN_GAS = typeof google !== 'undefined' && google.script && google.script.run;
+  var API_URL = ''; // optional: paste your /exec URL here, or the page will ask for it once
+  if (!IN_GAS && !API_URL) {
+    try { API_URL = localStorage.getItem('hvac_api_url') || ''; } catch (e) {}
+    if (!API_URL) {
+      API_URL = (window.prompt('Paste your Apps Script web app URL (ends with /exec):') || '').trim();
+      if (!/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec$/.test(API_URL)) { API_URL = ''; }
+      if (API_URL) { try { localStorage.setItem('hvac_api_url', API_URL); } catch (e) {} }
+    }
+  }
+
+  function resetUrl() {
+    try { localStorage.removeItem('hvac_api_url'); } catch (e) {}
+    location.reload();
+  }
+
+  function runner() {
+    var ok = function () {}, bad = function () {};
+    var obj = {
+      withSuccessHandler: function (f) { ok = f; return obj; },
+      withFailureHandler: function (f) { bad = f; return obj; },
+      gradeAnswer: function (i, a) { call('grade', { index: i, answer: a }); },
+      getQuestions: function () { call('questions', {}); }
+    };
+    function call(action, payload) {
+      if (IN_GAS) {
+        var r = google.script.run.withSuccessHandler(ok).withFailureHandler(bad);
+        if (action === 'grade') r.gradeAnswer(payload.index, payload.answer); else r.getQuestions();
+        return;
+      }
+      if (!API_URL) { bad(new Error('No web app URL set. Reload the page and paste it.')); return; }
+      payload.action = action;
+      fetch(API_URL, { method: 'POST', body: JSON.stringify(payload) })
+        .then(function (r) { return r.json(); })
+        .then(ok)
+        .catch(bad);
+    }
+    return obj;
+  }
+  var questions = [];
+  var idx = 0;
+  var results = [];   // {answer, verdict, score, feedback, ideal} or {skipped:true}
+  var grading = false;
+
+  // ---------- Speech recognition ----------
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec = null, listening = false, baseText = '';
+
+  function setHint(msg, isErr) {
+    $('hint').textContent = msg || '';
+    $('hint').className = 'hint' + (isErr ? ' err' : '');
+  }
+
+  function stopMic() {
+    if (rec && listening) { try { rec.stop(); } catch (e) {} }
+    listening = false;
+    $('micBtn').classList.remove('live');
+    $('micLabel').textContent = 'Speak answer';
+  }
+
+  function startMic() {
+    if (!SR) {
+      setHint('Speech input is not supported in this browser. Use Chrome, or type your answer.', true);
+      return;
+    }
+    rec = new SR();
+    rec.lang = 'en-US';
+    rec.continuous = true;
+    rec.interimResults = true;
+    baseText = $('answer').value.trim();
+    var finalText = '';
+
+    rec.onresult = function (e) {
+      var interim = '';
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        var t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t + ' '; else interim += t;
+      }
+      var spoken = (finalText + interim).trim();
+      $('answer').value = (baseText ? baseText + ' ' : '') + spoken;
+    };
+    rec.onerror = function (e) {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        setHint(IN_GAS ? 'Google blocks the mic inside Apps Script pages. Open the standalone version to speak, or type your answer.' : 'Microphone is blocked. Allow mic access for this page, then try again. You can still type.', true);
+      } else if (e.error === 'no-speech') {
+        setHint('No speech heard. Try again.', true);
+      } else if (e.error !== 'aborted') {
+        setHint('Mic error: ' + e.error, true);
+      }
+      stopMic();
+    };
+    rec.onend = function () { if (listening) stopMic(); };
+
+    try {
+      rec.start();
+      listening = true;
+      $('micBtn').classList.add('live');
+      $('micLabel').textContent = 'Stop listening';
+      setHint('Listening… speak your answer.');
+    } catch (err) {
+      setHint('Could not start the mic.', true);
+    }
+  }
+
+  $('micBtn').addEventListener('click', function () {
+    if (listening) { stopMic(); setHint(''); } else { startMic(); }
+  });
+
+  // ---------- Quiz flow ----------
+  function renderStrip() {
+    var html = '';
+    for (var i = 0; i < questions.length; i++) {
+      var cls = 'cell';
+      if (results[i]) cls += ' ' + (results[i].skipped ? 'skipped' : results[i].verdict);
+      else if (i === idx) cls += ' now';
+      html += '<div class="' + cls + '"></div>';
+    }
+    $('strip').innerHTML = html;
+    $('strip').style.gridTemplateColumns = 'repeat(' + questions.length + ', 1fr)';
+  }
+
+  function showQuestion() {
+    stopMic();
+    $('quiz').classList.remove('hidden');
+    $('summary').classList.add('hidden');
+    $('count').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+    $('qnum').textContent = 'Question ' + (idx + 1);
+    $('question').textContent = questions[idx];
+    $('answer').value = '';
+    $('answer').disabled = false;
+    $('result').classList.add('hidden');
+    $('nextRow').classList.add('hidden');
+    $('inputRow').classList.remove('hidden');
+    $('checkBtn').disabled = false;
+    $('checkBtn').textContent = 'Check answer';
+    setHint('');
+    renderStrip();
+    $('answer').focus();
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  var LABEL = { correct: 'Correct', partial: 'Partly correct', incorrect: 'Not quite' };
+
+  function showResult(r) {
+    var box = $('result');
+    box.className = 'result ' + r.verdict;
+    box.innerHTML =
+      '<p class="verdict">' + LABEL[r.verdict] + ' (' + r.score + '/100)</p>' +
+      (r.feedback ? '<p>' + esc(r.feedback) + '</p>' : '') +
+      (r.ideal ? '<p><span class="label">Model answer:</span> ' + esc(r.ideal) + '</p>' : '');
+    $('inputRow').classList.add('hidden');
+    $('answer').disabled = true;
+    $('nextRow').classList.remove('hidden');
+    $('nextBtn').textContent = idx === questions.length - 1 ? 'See results' : 'Next question';
+    $('nextBtn').focus();
+    renderStrip();
+  }
+
+  function checkAnswer() {
+    if (grading) return;
+    var text = $('answer').value.trim();
+    if (!text) { setHint('Write or speak an answer first.', true); return; }
+    stopMic();
+    grading = true;
+    $('checkBtn').disabled = true;
+    $('checkBtn').textContent = 'Checking…';
+    setHint('Asking the AI examiner…');
+
+    runner()
+      .withSuccessHandler(function (r) {
+        grading = false;
+        if (!r || !r.ok) {
+          $('checkBtn').disabled = false;
+          $('checkBtn').textContent = 'Check answer';
+          setHint((r && r.error) || 'Something went wrong. Try again.', true);
+          return;
+        }
+        results[idx] = { answer: text, verdict: r.verdict, score: r.score, feedback: r.feedback, ideal: r.ideal_answer };
+        setHint('');
+        showResult(results[idx]);
+      })
+      .withFailureHandler(function (err) {
+        grading = false;
+        $('checkBtn').disabled = false;
+        $('checkBtn').textContent = 'Check answer';
+        setHint('Could not reach the server: ' + (err && err.message ? err.message : err), true);
+      })
+      .gradeAnswer(idx, text);
+  }
+
+  function next() {
+    if (idx < questions.length - 1) { idx++; showQuestion(); }
+    else showSummary();
+  }
+
+  function skip() {
+    if (grading) return;
+    results[idx] = { skipped: true, answer: '' };
+    next();
+  }
+
+  function showSummary() {
+    stopMic();
+    $('quiz').classList.add('hidden');
+    $('summary').classList.remove('hidden');
+    $('count').textContent = 'Done';
+    renderStrip();
+    var total = 0, right = 0, items = '';
+    results.forEach(function (r, i) {
+      var q = '<p class="q">' + (i + 1) + '. ' + esc(questions[i]) + '</p>';
+      if (!r || r.skipped) {
+        items += '<li>' + q + '<span class="tag skipped">Skipped</span></li>';
+        return;
+      }
+      total += r.score;
+      if (r.verdict === 'correct') right++;
+      items += '<li>' + q +
+        '<p class="a">Your answer: ' + esc(r.answer) + '</p>' +
+        '<span class="tag ' + r.verdict + '">' + LABEL[r.verdict] + ' · ' + r.score + '</span>' +
+        (r.ideal ? ' <span style="font-size:.95rem">' + esc(r.ideal) + '</span>' : '') +
+        '</li>';
+    });
+    var pct = Math.round(total / questions.length);
+    $('finalScore').textContent = pct + '%';
+    $('finalNote').textContent = right + ' of ' + questions.length + ' fully correct.';
+    $('review').innerHTML = items;
+    window.scrollTo(0, 0);
+  }
+
+  function restart() {
+    idx = 0; results = []; grading = false;
+    showQuestion();
+  }
+
+  $('checkBtn').addEventListener('click', checkAnswer);
+  $('nextBtn').addEventListener('click', next);
+  $('skipBtn').addEventListener('click', skip);
+  $('restartBtn').addEventListener('click', restart);
+  $('answer').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) checkAnswer();
+  });
+
+  if (!IN_GAS) {
+    $('urlBtn').classList.remove('hidden');
+    $('urlBtn').addEventListener('click', resetUrl);
+  }
+
+  if (!SR) $('micBtn').title = 'Speech input needs Chrome or Edge';
+
+  // ---------- Boot ----------
+  runner()
+    .withSuccessHandler(function (q) {
+      questions = q;
+      $('loading').classList.add('hidden');
+      showQuestion();
+    })
+    .withFailureHandler(function (err) {
+      $('loading').innerHTML = 'Could not load questions: ' + esc(err && err.message ? err.message : err) +
+        '<p>Check that the web app URL ends in /exec and that the deployment access is set to Anyone.</p>' +
+        (IN_GAS ? '' : '<button class="primary" id="resetUrl" type="button">Change web app URL</button>');
+      var rb = $('resetUrl');
+      if (rb) rb.addEventListener('click', resetUrl);
+    })
+    .getQuestions();
+})();
+</script>
+</body>
+</html>
