@@ -132,6 +132,7 @@
   <header>
     <h1>HVAC Reviewer</h1>
     <span class="count" id="count"></span>
+    <button class="ghost hidden" id="urlBtn" type="button" style="padding:4px 8px;font-size:.85rem">Change URL</button>
   </header>
   <div class="strip" id="strip" aria-hidden="true"></div>
 
@@ -185,8 +186,14 @@
     try { API_URL = localStorage.getItem('hvac_api_url') || ''; } catch (e) {}
     if (!API_URL) {
       API_URL = (window.prompt('Paste your Apps Script web app URL (ends with /exec):') || '').trim();
+      if (!/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec$/.test(API_URL)) { API_URL = ''; }
       if (API_URL) { try { localStorage.setItem('hvac_api_url', API_URL); } catch (e) {} }
     }
+  }
+
+  function resetUrl() {
+    try { localStorage.removeItem('hvac_api_url'); } catch (e) {}
+    location.reload();
   }
 
   function runner() {
@@ -419,6 +426,11 @@
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) checkAnswer();
   });
 
+  if (!IN_GAS) {
+    $('urlBtn').classList.remove('hidden');
+    $('urlBtn').addEventListener('click', resetUrl);
+  }
+
   if (!SR) $('micBtn').title = 'Speech input needs Chrome or Edge';
 
   // ---------- Boot ----------
@@ -429,7 +441,11 @@
       showQuestion();
     })
     .withFailureHandler(function (err) {
-      $('loading').textContent = 'Could not load questions: ' + (err && err.message ? err.message : err);
+      $('loading').innerHTML = 'Could not load questions: ' + esc(err && err.message ? err.message : err) +
+        '<p>Check that the web app URL ends in /exec and that the deployment access is set to Anyone.</p>' +
+        (IN_GAS ? '' : '<button class="primary" id="resetUrl" type="button">Change web app URL</button>');
+      var rb = $('resetUrl');
+      if (rb) rb.addEventListener('click', resetUrl);
     })
     .getQuestions();
 })();
