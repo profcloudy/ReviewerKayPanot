@@ -168,8 +168,8 @@
     <div class="notice hidden" id="consent">
       <p>Exam monitoring notice</p>
       <ul>
-        <li>The camera records short clips (up to 1 minute, <b>video only, no sound</b>) during about 1 in 4 questions, chosen at random.</li>
-        <li>While recording, a small box with your camera view and a "Recording" label is shown on screen.</li>
+        <li id="consentRec"></li>
+        <li>While recording, a small box with your camera view and a "Recording" label stays on screen.</li>
         <li>The clips, your name, and your score are saved privately for your teacher to check exam honesty.</li>
         <li>Leaving this tab and pasting text into answers are counted.</li>
       </ul>
@@ -254,7 +254,8 @@
   var REQUIRE_CAMERA = true;      // false = no camera clips at all
   var PASS_PERCENT = 75;          // below this, the student can fix their mistakes
   var RANDOMIZE_QUESTIONS = true; // false = keep the original 1 to 20 order
-  var CLIP_SECONDS = 60;          // max length of each clip
+  var RECORD_WHOLE_EXAM = true;   // true = record the whole exam in parts; false = random clips only
+  var CLIP_SECONDS = 60;          // length of each saved part (or max clip length in random mode)
   var RECORD_FRACTION = 0.25;     // 0.25 = about 1 in 4 questions gets a clip
   var cameraSupported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   var useCamera = !IN_GAS && REQUIRE_CAMERA;
@@ -365,7 +366,8 @@
   var examActive = false;
   var tabSwitches = 0, pastes = 0, cameraProblems = 0;
   var clipLinks = [], pending = [];
-  var current = null;       // {rec, stream, timer}
+  var current = null;       // {rec, stream, timer}  (random-clip mode)
+  var partNo = 0, session = null;  // whole-exam mode
 
   function post(payload) {
     return fetch(API_URL, { method: 'POST', body: JSON.stringify(payload) })
@@ -438,12 +440,64 @@
     try { if (c.rec.state !== 'inactive') c.rec.stop(); } catch (e) {}
   }
 
-  function uploadClip(blob, q) {
+
+  // ---------- Whole-exam recording (saved in short parts) ----------
+  function startSession() {
+    if (!useCamera || !cameraSupported || session) return;
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } }, audio: false })
+      .then(function (stream) {
+        if (!examActive) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+        session = { stream: stream, rec: null, timer: null };
+        stream.getVideoTracks().forEach(function (t) {
+          t.onended = function () { if (session) cameraProblems++; };
+        });
+        $('preview').srcObject = stream;
+        $('recBadge').classList.remove('hidden');
+        startSegment();
+      })
+      .catch(function () { cameraProblems++; });
+  }
+
+  function startSegment() {
+    var s = session;
+    if (!s) return;
+    partNo++;
+    var part = partNo, q = idx, chunks = [];
+    var opts = { videoBitsPerSecond: 150000 };
+    var mime = pickMime();
+    if (mime) opts.mimeType = mime;
+    var rec = new MediaRecorder(s.stream, opts);
+    rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = function () {
+      var blob = new Blob(chunks, { type: rec.mimeType || mime || 'video/webm' });
+      if (blob.size > 2000) uploadClip(blob, q, part);
+    };
+    rec.start(1000);
+    s.rec = rec;
+    s.timer = setTimeout(function () {
+      if (session !== s) return;
+      try { rec.stop(); } catch (e) {}
+      startSegment();
+    }, CLIP_SECONDS * 1000);
+  }
+
+  function endSession() {
+    var s = session;
+    if (!s) return;
+    session = null;
+    clearTimeout(s.timer);
+    try { if (s.rec && s.rec.state !== 'inactive') s.rec.stop(); } catch (e) {}
+    setTimeout(function () { s.stream.getTracks().forEach(function (t) { t.stop(); }); }, 800);
+    $('recBadge').classList.add('hidden');
+    $('preview').srcObject = null;
+  }
+
+  function uploadClip(blob, q, part) {
     var p = new Promise(function (resolve) {
       var reader = new FileReader();
       reader.onloadend = function () {
         var data = String(reader.result || '').split(',')[1] || '';
-        var send = function () { return post({ action: 'clip', name: studentName, q: q, mime: blob.type, data: data }); };
+        var send = function () { return post({ action: 'clip', name: studentName, q: q, part: part, mime: blob.type, data: data }); };
         send().catch(function () { return send(); })
           .then(function (r) { if (r && r.ok) clipLinks.push('Q' + (q + 1) + ': ' + r.url); else cameraProblems++; resolve(); })
           .catch(function () { cameraProblems++; resolve(); });
@@ -457,7 +511,7 @@
     $('saveStatus').className = 'hint';
     $('saveStatus').textContent = 'Saving your results…';
     if (IN_GAS || !API_URL) { $('saveStatus').textContent = ''; return; }
-    Promise.all(pending).then(function () {
+    new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return Promise.all(pending); }).then(function () {
       return post({
         action: 'result', name: studentName, score: pct, right: right, total: questions.length,
         round: round, tabSwitches: tabSwitches, pastes: pastes, cameraProblems: cameraProblems, clips: clipLinks.join('\n')
@@ -477,7 +531,7 @@
   $('answer').addEventListener('paste', function () { if (examActive) pastes++; });
 
   function showStart() {
-    stopMic(); stopClip();
+    stopMic(); stopClip(); endSession();
     examActive = false;
     $('quiz').classList.add('hidden');
     $('summary').classList.add('hidden');
@@ -485,6 +539,9 @@
     $('count').textContent = '';
     $('strip').innerHTML = '';
     $('consent').classList.toggle('hidden', !useCamera);
+    $('consentRec').innerHTML = RECORD_WHOLE_EXAM
+      ? 'The camera records your <b>whole exam</b> (<b>video only, no sound</b>), saved in 1-minute parts.'
+      : 'The camera records short clips (up to 1 minute, <b>video only, no sound</b>) during about 1 in 4 questions, chosen at random.';
     $('startHint').textContent = '';
     $('startBtn').disabled = false;
     if (IN_GAS) {
@@ -504,6 +561,8 @@
     order = makeOrder();
     pickClipQuestions();
     examActive = true;
+    partNo = 0;
+    if (RECORD_WHOLE_EXAM) startSession();
     showQuestion();
   }
 
@@ -558,7 +617,7 @@
     setHint('');
     renderStrip();
     stopClip();
-    if (clipQs[idx]) startClip(idx);
+    if (!RECORD_WHOLE_EXAM && clipQs[idx]) startClip(idx);
     $('answer').focus();
   }
 
@@ -636,6 +695,7 @@
   function showSummary() {
     stopMic();
     stopClip();
+    endSession();
     examActive = false;
     $('quiz').classList.add('hidden');
     $('summary').classList.remove('hidden');
@@ -682,6 +742,7 @@
     round++;
     qi = 0; idx = queue[0];
     examActive = true;
+    if (RECORD_WHOLE_EXAM) startSession();
     showQuestion();
   }
 
