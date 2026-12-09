@@ -123,6 +123,26 @@
   .tag.partial { background: var(--mid-bg); color: var(--mid); }
   .tag.incorrect { background: var(--bad-bg); color: var(--bad); }
   .tag.skipped { background: var(--line); color: var(--muted); }
+
+  input[type=text] {
+    width: 100%; font: inherit; color: var(--ink); background: var(--paper);
+    border: 1.5px solid var(--line); border-radius: 8px; padding: 11px 14px;
+  }
+  input[type=text]:focus { outline: 3px solid color-mix(in srgb, var(--cold) 45%, transparent); border-color: var(--cold); }
+  .notice { margin-top: 18px; border: 1.5px solid var(--line); border-radius: 8px; padding: 14px 16px; background: var(--paper); }
+  .notice p { margin: 0 0 8px; font-weight: 700; }
+  .notice ul { margin: 0 0 12px; padding-left: 20px; color: var(--muted); }
+  .notice li { margin-bottom: 4px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; font-weight: 700; cursor: pointer; }
+  .check input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--cold); flex: none; }
+  #recBadge {
+    position: fixed; right: 14px; bottom: 14px; z-index: 20;
+    background: var(--panel); border: 1.5px solid var(--bad); border-radius: 10px; padding: 6px;
+    box-shadow: 0 4px 18px rgba(0,0,0,.25);
+  }
+  #recBadge video { display: block; width: 120px; height: 90px; object-fit: cover; border-radius: 6px; background: #000; transform: scaleX(-1); }
+  #recBadge .tagline { display: flex; align-items: center; gap: 6px; font-size: .75rem; font-weight: 700; color: var(--bad); margin-top: 5px; }
+  #recBadge .tagline i { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); display: inline-block; }
   .hidden { display: none !important; }
   .loading { color: var(--muted); padding: 40px 0; text-align: center; }
 </style>
@@ -138,10 +158,37 @@
 
   <div id="loading" class="loading">Loading questions…</div>
 
+  <!-- Start screen -->
+  <section class="card hidden" id="start">
+    <p class="qnum">Before you begin</p>
+    <h2 class="question" style="margin-bottom:14px">Enter your name</h2>
+    <label for="nameInput" class="hint" style="margin:0 0 6px;display:block">Full name</label>
+    <input type="text" id="nameInput" autocomplete="name" maxlength="40" placeholder="e.g. Juan Dela Cruz">
+
+    <div class="notice hidden" id="consent">
+      <p>Exam monitoring notice</p>
+      <ul>
+        <li>The camera records short clips (up to 1 minute, <b>video only, no sound</b>) during about 1 in 4 questions, chosen at random.</li>
+        <li>While recording, a small box with your camera view and a "Recording" label is shown on screen.</li>
+        <li>The clips, your name, and your score are saved privately for your teacher to check exam honesty.</li>
+        <li>Leaving this tab and pasting text into answers are counted.</li>
+      </ul>
+      <label class="check"><input type="checkbox" id="agree"> <span>I understand and agree to the above.</span></label>
+    </div>
+    <p class="hint" id="startNote"></p>
+
+    <div class="row">
+      <span class="spacer"></span>
+      <button class="primary" id="startBtn" type="button">Start exam</button>
+    </div>
+    <p class="hint err" id="startHint"></p>
+  </section>
+
   <!-- Question screen -->
   <section class="card hidden" id="quiz">
     <p class="qnum" id="qnum"></p>
     <h2 class="question" id="question"></h2>
+    <p class="hint" id="prevNote" style="margin:-8px 0 14px"></p>
 
     <label for="answer" class="hint" style="margin:0 0 6px;display:block">Type your answer, or press the mic and speak.</label>
     <textarea id="answer" placeholder="Your answer…"></textarea>
@@ -166,11 +213,22 @@
     <p class="qnum">Finished</p>
     <p class="score-big" id="finalScore"></p>
     <p id="finalNote" style="color:var(--muted);margin:4px 0 0"></p>
+    <p class="hint" id="saveStatus"></p>
+    <div class="notice hidden" id="retryBox">
+      <p id="retryMsg"></p>
+      <button class="primary" id="retryBtn" type="button">Fix my mistakes</button>
+    </div>
     <ul class="review" id="review"></ul>
     <div class="row">
       <button class="primary" id="restartBtn" type="button">Start over</button>
     </div>
   </section>
+</div>
+
+
+<div id="recBadge" class="hidden" aria-live="polite">
+  <video id="preview" autoplay muted playsinline></video>
+  <div class="tagline"><i></i> Recording</div>
 </div>
 
 <script>
@@ -190,6 +248,16 @@
       if (API_URL) { try { localStorage.setItem('hvac_api_url', API_URL); } catch (e) {} }
     }
   }
+
+
+  // ---------- Monitoring settings (teacher can change these) ----------
+  var REQUIRE_CAMERA = true;      // false = no camera clips at all
+  var PASS_PERCENT = 75;          // below this, the student can fix their mistakes
+  var RANDOMIZE_QUESTIONS = true; // false = keep the original 1 to 20 order
+  var CLIP_SECONDS = 60;          // max length of each clip
+  var RECORD_FRACTION = 0.25;     // 0.25 = about 1 in 4 questions gets a clip
+  var cameraSupported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  var useCamera = !IN_GAS && REQUIRE_CAMERA;
 
   function resetUrl() {
     try { localStorage.removeItem('hvac_api_url'); } catch (e) {}
@@ -288,13 +356,177 @@
     if (listening) { stopMic(); setHint(''); } else { startMic(); }
   });
 
+
+  // ---------- Student info, clips, and logging ----------
+  var studentName = '';
+  var round = 1, queue = [], qi = 0, showingResult = false;
+  var order = [];           // position -> original question number
+  var clipQs = {};          // question index -> true
+  var examActive = false;
+  var tabSwitches = 0, pastes = 0, cameraProblems = 0;
+  var clipLinks = [], pending = [];
+  var current = null;       // {rec, stream, timer}
+
+  function post(payload) {
+    return fetch(API_URL, { method: 'POST', body: JSON.stringify(payload) })
+      .then(function (r) { return r.json(); });
+  }
+
+  function makeOrder() {
+    var o = [];
+    for (var i = 0; i < questions.length; i++) o.push(i);
+    if (RANDOMIZE_QUESTIONS) {
+      for (var j = o.length - 1; j > 0; j--) {
+        var r = Math.floor(Math.random() * (j + 1));
+        var t = o[j]; o[j] = o[r]; o[r] = t;
+      }
+    }
+    return o;
+  }
+
+  function pickClipQuestions() {
+    var n = questions.length, k = Math.max(1, Math.round(n * RECORD_FRACTION));
+    var all = [];
+    for (var i = 0; i < n; i++) all.push(i);
+    for (var j = all.length - 1; j > 0; j--) {
+      var r = Math.floor(Math.random() * (j + 1));
+      var t = all[j]; all[j] = all[r]; all[r] = t;
+    }
+    clipQs = {};
+    all.slice(0, k).forEach(function (q) { clipQs[q] = true; });
+  }
+
+  function pickMime() {
+    var list = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+    for (var i = 0; i < list.length; i++) {
+      if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(list[i])) return list[i];
+    }
+    return '';
+  }
+
+  function startClip(q) {
+    if (!useCamera || !cameraSupported) return;
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 } }, audio: false })
+      .then(function (stream) {
+        if (idx !== q || !examActive) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+        stopClip();
+        var chunks = [];
+        var opts = { videoBitsPerSecond: 200000 };
+        var mime = pickMime();
+        if (mime) opts.mimeType = mime;
+        var rec = new MediaRecorder(stream, opts);
+        rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+        rec.onstop = function () {
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          $('recBadge').classList.add('hidden');
+          $('preview').srcObject = null;
+          var blob = new Blob(chunks, { type: rec.mimeType || mime || 'video/webm' });
+          if (blob.size > 2000) uploadClip(blob, q);
+        };
+        $('preview').srcObject = stream;
+        $('recBadge').classList.remove('hidden');
+        rec.start(1000);
+        current = { rec: rec, stream: stream, timer: setTimeout(stopClip, CLIP_SECONDS * 1000) };
+      })
+      .catch(function () { cameraProblems++; });
+  }
+
+  function stopClip() {
+    if (!current) return;
+    var c = current; current = null;
+    clearTimeout(c.timer);
+    try { if (c.rec.state !== 'inactive') c.rec.stop(); } catch (e) {}
+  }
+
+  function uploadClip(blob, q) {
+    var p = new Promise(function (resolve) {
+      var reader = new FileReader();
+      reader.onloadend = function () {
+        var data = String(reader.result || '').split(',')[1] || '';
+        var send = function () { return post({ action: 'clip', name: studentName, q: q, mime: blob.type, data: data }); };
+        send().catch(function () { return send(); })
+          .then(function (r) { if (r && r.ok) clipLinks.push('Q' + (q + 1) + ': ' + r.url); else cameraProblems++; resolve(); })
+          .catch(function () { cameraProblems++; resolve(); });
+      };
+      reader.readAsDataURL(blob);
+    });
+    pending.push(p);
+  }
+
+  function saveResults(pct, right) {
+    $('saveStatus').className = 'hint';
+    $('saveStatus').textContent = 'Saving your results…';
+    if (IN_GAS || !API_URL) { $('saveStatus').textContent = ''; return; }
+    Promise.all(pending).then(function () {
+      return post({
+        action: 'result', name: studentName, score: pct, right: right, total: questions.length,
+        round: round, tabSwitches: tabSwitches, pastes: pastes, cameraProblems: cameraProblems, clips: clipLinks.join('\n')
+      });
+    }).then(function (r) {
+      if (r && r.ok) { $('saveStatus').textContent = 'Results saved.'; }
+      else { $('saveStatus').className = 'hint err'; $('saveStatus').textContent = 'Could not save results. Tell your teacher.'; }
+    }).catch(function () {
+      $('saveStatus').className = 'hint err';
+      $('saveStatus').textContent = 'Could not save results. Tell your teacher.';
+    });
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (examActive && document.hidden) tabSwitches++;
+  });
+  $('answer').addEventListener('paste', function () { if (examActive) pastes++; });
+
+  function showStart() {
+    stopMic(); stopClip();
+    examActive = false;
+    $('quiz').classList.add('hidden');
+    $('summary').classList.add('hidden');
+    $('start').classList.remove('hidden');
+    $('count').textContent = '';
+    $('strip').innerHTML = '';
+    $('consent').classList.toggle('hidden', !useCamera);
+    $('startHint').textContent = '';
+    $('startBtn').disabled = false;
+    if (IN_GAS) {
+      $('startNote').textContent = 'Camera monitoring is off on this version. Use the GitHub version for the mic and camera.';
+    } else if (useCamera && !cameraSupported) {
+      $('startHint').textContent = 'This browser cannot record video. Use Chrome (Android/desktop) or Safari 14.3+ (iPhone).';
+      $('startBtn').disabled = true;
+    }
+  }
+
+  function beginExam() {
+    studentName = $('nameInput').value.trim();
+    results = []; grading = false; round = 1;
+    queue = []; for (var z = 0; z < questions.length; z++) queue.push(z);
+    qi = 0; idx = queue[0];
+    tabSwitches = 0; pastes = 0; cameraProblems = 0; clipLinks = []; pending = [];
+    order = makeOrder();
+    pickClipQuestions();
+    examActive = true;
+    showQuestion();
+  }
+
+  $('startBtn').addEventListener('click', function () {
+    var name = $('nameInput').value.trim();
+    if (!name) { $('startHint').textContent = 'Please enter your name.'; return; }
+    if (useCamera && !$('agree').checked) { $('startHint').textContent = 'Please tick the box to agree.'; return; }
+    $('startHint').textContent = '';
+    if (!useCamera) { beginExam(); return; }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false })
+      .then(function (s) { s.getTracks().forEach(function (t) { t.stop(); }); beginExam(); })
+      .catch(function () {
+        $('startHint').textContent = 'Camera permission is required for this exam. Allow the camera in your browser, then try again.';
+      });
+  });
+
   // ---------- Quiz flow ----------
   function renderStrip() {
     var html = '';
     for (var i = 0; i < questions.length; i++) {
       var cls = 'cell';
-      if (results[i]) cls += ' ' + (results[i].skipped ? 'skipped' : results[i].verdict);
-      else if (i === idx) cls += ' now';
+      if (i === idx && !showingResult) cls += ' now';
+      else if (results[i]) cls += ' ' + (results[i].skipped ? 'skipped' : results[i].verdict);
       html += '<div class="' + cls + '"></div>';
     }
     $('strip').innerHTML = html;
@@ -303,11 +535,19 @@
 
   function showQuestion() {
     stopMic();
+    $('start').classList.add('hidden');
     $('quiz').classList.remove('hidden');
     $('summary').classList.add('hidden');
-    $('count').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
-    $('qnum').textContent = 'Question ' + (idx + 1);
-    $('question').textContent = questions[idx];
+    showingResult = false;
+    $('count').textContent = round === 1
+      ? 'Question ' + (idx + 1) + ' of ' + questions.length
+      : 'Fixing mistake ' + (qi + 1) + ' of ' + queue.length;
+    $('qnum').textContent = round === 1 ? 'Question ' + (idx + 1) : 'Question ' + (idx + 1) + ' (try again)';
+    var prev = results[idx];
+    $('prevNote').textContent = round > 1 && prev
+      ? (prev.skipped ? 'You skipped this one last time.' : 'Last time: ' + prev.feedback)
+      : '';
+    $('question').textContent = questions[order[idx]];
     $('answer').value = '';
     $('answer').disabled = false;
     $('result').classList.add('hidden');
@@ -317,6 +557,8 @@
     $('checkBtn').textContent = 'Check answer';
     setHint('');
     renderStrip();
+    stopClip();
+    if (clipQs[idx]) startClip(idx);
     $('answer').focus();
   }
 
@@ -337,8 +579,9 @@
     $('inputRow').classList.add('hidden');
     $('answer').disabled = true;
     $('nextRow').classList.remove('hidden');
-    $('nextBtn').textContent = idx === questions.length - 1 ? 'See results' : 'Next question';
+    $('nextBtn').textContent = qi === queue.length - 1 ? 'See results' : 'Next question';
     $('nextBtn').focus();
+    showingResult = true;
     renderStrip();
   }
 
@@ -361,9 +604,14 @@
           setHint((r && r.error) || 'Something went wrong. Try again.', true);
           return;
         }
-        results[idx] = { answer: text, verdict: r.verdict, score: r.score, feedback: r.feedback, ideal: r.ideal_answer };
+        var nr = { answer: text, verdict: r.verdict, score: r.score, feedback: r.feedback, ideal: r.ideal_answer };
+        var old = results[idx];
+        if (!old || old.skipped || nr.score >= old.score) results[idx] = nr;
         setHint('');
-        showResult(results[idx]);
+        showResult(nr);
+        if (old && !old.skipped && nr.score < old.score) {
+          setHint('Your earlier, higher score for this question is kept.');
+        }
       })
       .withFailureHandler(function (err) {
         grading = false;
@@ -371,29 +619,31 @@
         $('checkBtn').textContent = 'Check answer';
         setHint('Could not reach the server: ' + (err && err.message ? err.message : err), true);
       })
-      .gradeAnswer(idx, text);
+      .gradeAnswer(order[idx], text);
   }
 
   function next() {
-    if (idx < questions.length - 1) { idx++; showQuestion(); }
+    if (qi < queue.length - 1) { qi++; idx = queue[qi]; showQuestion(); }
     else showSummary();
   }
 
   function skip() {
     if (grading) return;
-    results[idx] = { skipped: true, answer: '' };
+    if (!results[idx]) results[idx] = { skipped: true, answer: '' };
     next();
   }
 
   function showSummary() {
     stopMic();
+    stopClip();
+    examActive = false;
     $('quiz').classList.add('hidden');
     $('summary').classList.remove('hidden');
     $('count').textContent = 'Done';
     renderStrip();
     var total = 0, right = 0, items = '';
     results.forEach(function (r, i) {
-      var q = '<p class="q">' + (i + 1) + '. ' + esc(questions[i]) + '</p>';
+      var q = '<p class="q">' + (i + 1) + '. ' + esc(questions[order[i]]) + '</p>';
       if (!r || r.skipped) {
         items += '<li>' + q + '<span class="tag skipped">Skipped</span></li>';
         return;
@@ -408,20 +658,42 @@
     });
     var pct = Math.round(total / questions.length);
     $('finalScore').textContent = pct + '%';
-    $('finalNote').textContent = right + ' of ' + questions.length + ' fully correct.';
+    var missed = [];
+    for (var m = 0; m < questions.length; m++) {
+      if (!results[m] || results[m].skipped || results[m].verdict !== 'correct') missed.push(m);
+    }
+    var passed = pct >= PASS_PERCENT;
+    $('finalNote').textContent = right + ' of ' + questions.length + ' fully correct. ' +
+      (passed ? 'You passed (' + PASS_PERCENT + '% needed).' : 'Passing is ' + PASS_PERCENT + '%.');
+    if (!passed && missed.length) {
+      $('retryMsg').textContent = 'You are at ' + pct + '%. You can try the ' + missed.length +
+        ' question' + (missed.length === 1 ? '' : 's') + ' you missed again. Your best score for each question counts.';
+      $('retryBox').classList.remove('hidden');
+      queue = missed;
+    } else {
+      $('retryBox').classList.add('hidden');
+    }
     $('review').innerHTML = items;
     window.scrollTo(0, 0);
+    saveResults(pct, right);
+  }
+
+  function startRetry() {
+    round++;
+    qi = 0; idx = queue[0];
+    examActive = true;
+    showQuestion();
   }
 
   function restart() {
-    idx = 0; results = []; grading = false;
-    showQuestion();
+    showStart();
   }
 
   $('checkBtn').addEventListener('click', checkAnswer);
   $('nextBtn').addEventListener('click', next);
   $('skipBtn').addEventListener('click', skip);
   $('restartBtn').addEventListener('click', restart);
+  $('retryBtn').addEventListener('click', startRetry);
   $('answer').addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) checkAnswer();
   });
@@ -438,7 +710,7 @@
     .withSuccessHandler(function (q) {
       questions = q;
       $('loading').classList.add('hidden');
-      showQuestion();
+      showStart();
     })
     .withFailureHandler(function (err) {
       $('loading').innerHTML = 'Could not load questions: ' + esc(err && err.message ? err.message : err) +
