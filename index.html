@@ -135,6 +135,12 @@
   .notice li { margin-bottom: 4px; }
   .check { display: flex; gap: 10px; align-items: flex-start; font-weight: 700; cursor: pointer; }
   .check input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--cold); flex: none; }
+  .levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 560px) { .levels { grid-template-columns: 1fr; } }
+  .lvl { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 12px; }
+  .lvl span { font-weight: 500; font-size: .82rem; color: var(--muted); }
+  .lvl[aria-checked="true"] { border-color: var(--cold); background: color-mix(in srgb, var(--cold) 14%, var(--panel)); }
+  .result .fix { margin-top: 10px; padding-top: 10px; border-top: 1px dashed currentColor; }
   .hidden { display: none !important; }
   .loading { color: var(--muted); padding: 40px 0; text-align: center; }
 </style>
@@ -156,6 +162,9 @@
     <h2 class="question" style="margin-bottom:14px">Enter your name</h2>
     <label for="nameInput" class="hint" style="margin:0 0 6px;display:block">Full name</label>
     <input type="text" id="nameInput" autocomplete="name" maxlength="40" placeholder="e.g. Juan Dela Cruz">
+
+    <p class="hint" style="margin:18px 0 6px">Choose difficulty</p>
+    <div class="levels" id="levels" role="radiogroup" aria-label="Difficulty"></div>
 
     <div class="notice" id="consent">
       <p>Exam notice</p>
@@ -199,7 +208,7 @@
 
   <!-- Must-fix screen -->
   <section class="card hidden" id="gate">
-    <p class="qnum">Not passed yet</p>
+    <p class="qnum" id="gateTitle">Not passed yet</p>
     <p class="score-big" id="gateScore"></p>
     <p id="gateMsg" style="margin:6px 0 0"></p>
     <div class="row">
@@ -245,7 +254,15 @@
 
 
   // ---------- Monitoring settings (teacher can change these) ----------
-  var PASS_PERCENT = 60;          // passing score
+  // Each level: pass = overall % needed to pass; correctAt = score a single answer needs to count as correct.
+  // (correctAt is only for display. The real cutoff is LEVELS in Code.gs, keep them the same.)
+  var LEVELS = {
+    easy:   { label: 'Easy',   pass: 60, correctAt: 70, blurb: 'Main idea is enough' },
+    medium: { label: 'Medium', pass: 70, correctAt: 80, blurb: 'Main idea + key detail' },
+    hard:   { label: 'Hard',   pass: 80, correctAt: 90, blurb: 'Complete and precise' }
+  };
+  var DEFAULT_LEVEL = 'medium';
+  var FIX_EVERY_MISTAKE = true;   // true = every question under the level's correct score must be fixed, even if the overall % passes
   var FORCE_FIX = true;           // true = below the passing score, the student must go back and fix mistakes
   var MAX_FIX_ROUNDS = 3;         // how many times they are sent back before the exam ends
   var RANDOMIZE_QUESTIONS = true; // false = keep the original order
@@ -260,13 +277,13 @@
     var obj = {
       withSuccessHandler: function (f) { ok = f; return obj; },
       withFailureHandler: function (f) { bad = f; return obj; },
-      gradeAnswer: function (i, a) { call('grade', { index: i, answer: a }); },
+      gradeAnswer: function (i, a, l) { call('grade', { index: i, answer: a, level: l }); },
       getQuestions: function () { call('questions', {}); }
     };
     function call(action, payload) {
       if (IN_GAS) {
         var r = google.script.run.withSuccessHandler(ok).withFailureHandler(bad);
-        if (action === 'grade') r.gradeAnswer(payload.index, payload.answer); else r.getQuestions();
+        if (action === 'grade') r.gradeAnswer(payload.index, payload.answer, payload.level); else r.getQuestions();
         return;
       }
       if (!API_URL) { bad(new Error('No web app URL set. Reload the page and paste it.')); return; }
@@ -350,6 +367,26 @@
 
   // ---------- Student info, clips, and logging ----------
   var studentName = '';
+  var level = DEFAULT_LEVEL;
+
+  function passPct() { return LEVELS[level].pass; }
+
+  function renderLevels() {
+    var html = '';
+    Object.keys(LEVELS).forEach(function (k) {
+      var L = LEVELS[k];
+      html += '<button type="button" class="lvl" role="radio" data-level="' + k + '" aria-checked="' + (k === level) + '">' +
+        '<b>' + L.label + '</b><span>' + L.blurb + '</span>' +
+        '<span>Pass ' + L.pass + '% · correct = ' + L.correctAt + '+</span></button>';
+    });
+    $('levels').innerHTML = html;
+  }
+  $('levels').addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('.lvl') : null;
+    if (!b) return;
+    level = b.getAttribute('data-level');
+    renderLevels();
+  });
   var round = 1, queue = [], qi = 0, showingResult = false;
   var order = [];           // position -> original question number
   var examActive = false;
@@ -379,7 +416,7 @@
     Promise.resolve().then(function () {
       return post({
         action: 'result', name: studentName, score: pct, right: right, total: questions.length,
-        round: round, tabSwitches: tabSwitches, pastes: pastes
+        round: round, level: level, tabSwitches: tabSwitches, pastes: pastes
       });
     }).then(function (r) {
       if (r && r.ok) { $('saveStatus').textContent = 'Results saved.'; }
@@ -406,6 +443,7 @@
     $('strip').innerHTML = '';
     $('startHint').textContent = '';
     $('startBtn').disabled = false;
+    renderLevels();
     if (IN_GAS) {
       $('startNote').textContent = 'The mic does not work on this version. Use the GitHub version to speak your answers.';
     }
@@ -448,13 +486,13 @@
     $('quiz').classList.remove('hidden');
     $('summary').classList.add('hidden');
     showingResult = false;
-    $('count').textContent = round === 1
+    $('count').textContent = LEVELS[level].label + ' · ' + (round === 1
       ? 'Question ' + (idx + 1) + ' of ' + questions.length
-      : 'Fixing mistake ' + (qi + 1) + ' of ' + queue.length;
+      : 'Fixing mistake ' + (qi + 1) + ' of ' + queue.length);
     $('qnum').textContent = round === 1 ? 'Question ' + (idx + 1) : 'Question ' + (idx + 1) + ' (try again)';
     var prev = results[idx];
     $('prevNote').textContent = round > 1 && prev
-      ? (prev.skipped ? 'You skipped this one last time.' : 'Last time: ' + prev.feedback)
+      ? (prev.skipped ? 'You skipped this one last time.' : 'Last time (' + prev.score + '): ' + (prev.mistakes || prev.feedback))
       : '';
     $('question').textContent = questions[order[idx]];
     $('answer').value = '';
@@ -482,7 +520,9 @@
     box.innerHTML =
       '<p class="verdict">' + LABEL[r.verdict] + ' (' + r.score + '/100)</p>' +
       (r.feedback ? '<p>' + esc(r.feedback) + '</p>' : '') +
-      (r.ideal ? '<p><span class="label">Model answer:</span> ' + esc(r.ideal) + '</p>' : '');
+      (r.mistakes ? '<p class="fix"><span class="label">What to fix:</span> ' + esc(r.mistakes) + '</p>' : '') +
+      (r.ideal ? '<p><span class="label">Model answer:</span> ' + esc(r.ideal) + '</p>' : '') +
+      (r.verdict !== 'correct' ? '<p class="hint" style="margin:8px 0 0">You need ' + (r.correctAt || LEVELS[level].correctAt) + '+ on this question. It will come back for you to fix.</p>' : '');
     $('inputRow').classList.add('hidden');
     $('answer').disabled = true;
     $('nextRow').classList.remove('hidden');
@@ -511,7 +551,7 @@
           setHint((r && r.error) || 'Something went wrong. Try again.', true);
           return;
         }
-        var nr = { answer: text, verdict: r.verdict, score: r.score, feedback: r.feedback, ideal: r.ideal_answer };
+        var nr = { answer: text, verdict: r.verdict, score: r.score, feedback: r.feedback, mistakes: r.mistakes, ideal: r.ideal_answer, correctAt: r.correct_at };
         var old = results[idx];
         if (!old || old.skipped || nr.score >= old.score) results[idx] = nr;
         setHint('');
@@ -526,7 +566,7 @@
         $('checkBtn').textContent = 'Check answer';
         setHint('Could not reach the server: ' + (err && err.message ? err.message : err), true);
       })
-      .gradeAnswer(order[idx], text);
+      .gradeAnswer(order[idx], text, level);
   }
 
   function next() {
@@ -558,10 +598,15 @@
     $('start').classList.add('hidden');
     $('gate').classList.remove('hidden');
     $('count').textContent = 'Not passed yet';
+    var passing = st.pct >= passPct();
+    $('gateTitle').textContent = passing ? 'Almost there' : 'Not passed yet';
     $('gateScore').textContent = st.pct + '%';
-    $('gateMsg').textContent = 'You need at least ' + PASS_PERCENT + '% to pass. Go back and fix the ' +
-      st.missed.length + ' question' + (st.missed.length === 1 ? '' : 's') +
-      ' you missed. Your best score for each question counts.';
+    $('gateMsg').textContent = (passing
+      ? 'Your overall score passes (' + passPct() + '% needed), but '
+      : 'You need at least ' + passPct() + '% to pass. ') +
+      st.missed.length + ' question' + (st.missed.length === 1 ? ' is' : 's are') +
+      ' under ' + LEVELS[level].correctAt + '. Go back and fix ' + (st.missed.length === 1 ? 'it' : 'them') +
+      '. Your best score for each question counts.';
     renderStrip();
     window.scrollTo(0, 0);
     saveResults(st.pct, st.right);
@@ -569,7 +614,7 @@
 
   function showSummary() {
     var st = getStats();
-    if (FORCE_FIX && st.pct < PASS_PERCENT && st.missed.length && round <= MAX_FIX_ROUNDS) {
+    if (FORCE_FIX && st.missed.length && (FIX_EVERY_MISTAKE || st.pct < passPct()) && round <= MAX_FIX_ROUNDS) {
       showGate(st);
       return;
     }
@@ -593,6 +638,7 @@
         '<p class="a">Your answer: ' + esc(r.answer) + '</p>' +
         '<span class="tag ' + r.verdict + '">' + LABEL[r.verdict] + ' · ' + r.score + '</span>' +
         (r.ideal ? ' <span style="font-size:.95rem">' + esc(r.ideal) + '</span>' : '') +
+        (r.mistakes ? '<p class="a" style="margin-top:6px"><b>To fix:</b> ' + esc(r.mistakes) + '</p>' : '') +
         '</li>';
     });
     var pct = Math.round(total / questions.length);
@@ -601,9 +647,9 @@
     for (var m = 0; m < questions.length; m++) {
       if (!results[m] || results[m].skipped || results[m].verdict !== 'correct') missed.push(m);
     }
-    var passed = pct >= PASS_PERCENT;
+    var passed = pct >= passPct();
     $('finalNote').textContent = right + ' of ' + questions.length + ' fully correct. ' +
-      (passed ? 'You passed (' + PASS_PERCENT + '% needed).' : 'Passing is ' + PASS_PERCENT + '%.');
+      LEVELS[level].label + ' level. ' + (passed ? 'You passed (' + passPct() + '% needed).' : 'Passing is ' + passPct() + '%.');
     if (!passed && missed.length) {
       $('retryMsg').textContent = 'You are at ' + pct + '%. You can try the ' + missed.length +
         ' question' + (missed.length === 1 ? '' : 's') + ' you missed again. Your best score for each question counts.';
